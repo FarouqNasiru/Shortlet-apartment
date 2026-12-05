@@ -37,18 +37,46 @@ export default function App() {
   const scrollIndicator = useRef(null);
   const sectionRef = useRef(null);
 
-  // State to track when the video knows its own duration
+  // State to track when the video and critical assets are fully loaded in memory
   const [isVideoLoaded, setIsVideoLoaded] = useState(false);
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [isSiteReady, setIsSiteReady] = useState(false);
+  const [isLoaderDismissed, setIsLoaderDismissed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  // Ensure cached video metadata is detected and all below-the-fold images are pre-decoded
+  const lenisRef = useRef(null);
+  const videoBlobUrlRef = useRef(null);
+  const videoUnlockedRef = useRef(false);
+
+  // Preload full scrub video into an in-memory Blob + decode all site images before revealing site
   useEffect(() => {
-    if (videoRef.current && videoRef.current.readyState >= 1) {
-      setIsVideoLoaded(true);
-    }
+    const controller = new AbortController();
+    let isCancelled = false;
+    let readyTimer = null;
+    let dismissTimer = null;
+
+    const primeVideoDecoder = async (video) => {
+      if (!video || videoUnlockedRef.current) return;
+      try {
+        await video.play();
+        video.pause();
+        video.currentTime = 0;
+        videoUnlockedRef.current = true;
+      } catch {
+        // Strict mobile low-power autoplay policies will unlock on first touch
+      }
+    };
+
+    const handleFirstTouch = () => {
+      primeVideoDecoder(videoRef.current);
+    };
+
+    window.addEventListener('touchstart', handleFirstTouch, { once: true, passive: true });
+    window.addEventListener('pointerdown', handleFirstTouch, { once: true, passive: true });
 
     const imageUrls = Array.from(
       new Set([
+        '/lagos-skyline-poster.webp',
         '/lagos-streets.webp',
         ...galleryItems.map((item) => item.image),
         ...amenitiesData.map((item) => item.image),
@@ -56,20 +84,158 @@ export default function App() {
       ])
     );
 
-    const preloadedImages = imageUrls.map((src) => {
+    const imagePromises = imageUrls.map((src) => {
       const img = new Image();
       img.decoding = 'async';
       img.src = src;
       if (typeof img.decode === 'function') {
-        img.decode().catch(() => {});
+        return img.decode().catch(() => {});
       }
-      return img;
+      return new Promise((resolve) => {
+        img.onload = resolve;
+        img.onerror = resolve;
+      });
     });
 
+    const criticalImagesPromise = Promise.all(imagePromises.slice(0, 3));
+
+    const waitForVideoFrame = (video) =>
+      new Promise((resolve) => {
+        if (!video) {
+          resolve();
+          return;
+        }
+        if (video.readyState >= 2 && Number.isFinite(video.duration) && video.duration > 0) {
+          resolve();
+          return;
+        }
+        const onReady = () => {
+          video.removeEventListener('loadeddata', onReady);
+          video.removeEventListener('canplaythrough', onReady);
+          video.removeEventListener('error', onReady);
+          resolve();
+        };
+        video.addEventListener('loadeddata', onReady);
+        video.addEventListener('canplaythrough', onReady);
+        video.addEventListener('error', onReady);
+      });
+
+    const preloadVideoAndAssets = async () => {
+      const video = videoRef.current;
+      try {
+        const response = await fetch('/lagos-skyline-scrub.mp4', { signal: controller.signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+        const totalBytes = Number(response.headers.get('content-length')) || 0;
+        let blob;
+
+        if (response.body && typeof response.body.getReader === 'function') {
+          const reader = response.body.getReader();
+          const chunks = [];
+          let receivedBytes = 0;
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (isCancelled) return;
+            chunks.push(value);
+            receivedBytes += value.byteLength;
+
+            if (totalBytes > 0) {
+              const pct = Math.min(90, Math.round((receivedBytes / totalBytes) * 90));
+              setLoadProgress((prev) => Math.max(prev, pct));
+            } else {
+              setLoadProgress((prev) => Math.min(88, prev + 4));
+            }
+          }
+          blob = new Blob(chunks, { type: 'video/mp4' });
+        } else {
+          blob = await response.blob();
+          if (!isCancelled) setLoadProgress(90);
+        }
+
+        if (isCancelled) return;
+
+        const blobUrl = URL.createObjectURL(blob);
+        if (videoBlobUrlRef.current) {
+          URL.revokeObjectURL(videoBlobUrlRef.current);
+        }
+        videoBlobUrlRef.current = blobUrl;
+
+        if (video) {
+          video.src = blobUrl;
+          video.load();
+          await waitForVideoFrame(video);
+          if (isCancelled) return;
+          setLoadProgress(96);
+          await primeVideoDecoder(video);
+        }
+
+        await criticalImagesPromise;
+        if (isCancelled) return;
+
+        setLoadProgress(100);
+        setIsVideoLoaded(true);
+
+        readyTimer = setTimeout(() => {
+          if (isCancelled) return;
+          setIsSiteReady(true);
+          dismissTimer = setTimeout(() => {
+            if (!isCancelled) setIsLoaderDismissed(true);
+          }, 900);
+        }, 180);
+      } catch (err) {
+        if (isCancelled || err?.name === 'AbortError') return;
+        // Fallback: attach direct URL if Blob preload failed
+        if (video && !video.getAttribute('src')) {
+          video.src = '/lagos-skyline-scrub.mp4';
+          video.load();
+          await waitForVideoFrame(video);
+        }
+        if (isCancelled) return;
+        setLoadProgress(100);
+        setIsVideoLoaded(true);
+        setIsSiteReady(true);
+        dismissTimer = setTimeout(() => {
+          if (!isCancelled) setIsLoaderDismissed(true);
+        }, 900);
+      }
+    };
+
+    preloadVideoAndAssets();
+
     return () => {
-      preloadedImages.length = 0;
+      isCancelled = true;
+      controller.abort();
+      if (readyTimer) clearTimeout(readyTimer);
+      if (dismissTimer) clearTimeout(dismissTimer);
+      window.removeEventListener('touchstart', handleFirstTouch);
+      window.removeEventListener('pointerdown', handleFirstTouch);
+      if (videoBlobUrlRef.current) {
+        URL.revokeObjectURL(videoBlobUrlRef.current);
+        videoBlobUrlRef.current = null;
+      }
     };
   }, []);
+
+  // Lock page & Lenis scroll until the video and critical assets are fully ready
+  useEffect(() => {
+    if (!isSiteReady) {
+      document.documentElement.style.overflow = 'hidden';
+      document.body.style.overflow = 'hidden';
+      lenisRef.current?.stop();
+    } else {
+      document.documentElement.style.overflow = '';
+      document.body.style.overflow = '';
+      lenisRef.current?.start();
+      ScrollTrigger.refresh();
+    }
+
+    return () => {
+      document.documentElement.style.overflow = '';
+      document.body.style.overflow = '';
+    };
+  }, [isSiteReady]);
 
   // Smooth Scrolling Setup (Lenis + GSAP sync)
   useEffect(() => {
@@ -78,12 +244,22 @@ export default function App() {
       easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
       smoothWheel: true,
     });
+    lenisRef.current = lenis;
+    lenis.stop();
+
+    const updateLenis = (time) => {
+      lenis.raf(time * 1000);
+    };
 
     lenis.on('scroll', ScrollTrigger.update);
-    gsap.ticker.add((time) => { lenis.raf(time * 1000); });
+    gsap.ticker.add(updateLenis);
     gsap.ticker.lagSmoothing(0);
 
-    return () => lenis.destroy();
+    return () => {
+      gsap.ticker.remove(updateLenis);
+      lenis.destroy();
+      lenisRef.current = null;
+    };
   }, []);
 
   useGSAP(() => {
@@ -199,7 +375,7 @@ export default function App() {
         trigger: container.current,
         start: 'top top',
         end: '+=400%', // Increased scroll distance so the video plays out longer before unpinning
-        scrub: true, // Reverted to true (instant) because the video is now all-keyframes and Lenis already provides smooth scroll interpolation
+        scrub: 0.15, // Slight 150ms smoothing keeps mobile touch-drag scrubbing fluid while staying responsive
         pin: true, // This pins the container so the page doesn't scroll down until it finishes
       },
     });
@@ -300,6 +476,52 @@ export default function App() {
   return (
     <main className="font-sans bg-[#DFD8CF] text-zinc-900 overflow-x-hidden">
 
+      {/* Editorial Branded Preloader */}
+      {!isLoaderDismissed && (
+        <div
+          aria-busy={!isSiteReady}
+          aria-label="Loading experience"
+          className={`fixed inset-0 z-[100] bg-[#2a302e] text-[#DFD8CF] flex flex-col justify-between p-8 md:p-16 transition-all duration-[900ms] ease-[cubic-bezier(0.77,0,0.175,1)] ${
+            isSiteReady ? '-translate-y-full pointer-events-none' : 'translate-y-0'
+          }`}
+        >
+          {/* Top Architectural Meta */}
+          <div className="flex justify-between items-center font-luxury text-[10px] md:text-xs uppercase tracking-[0.35em] text-[#DFD8CF]/60">
+            <span>Costa del Sol</span>
+            <span>Spain</span>
+          </div>
+
+          {/* Center Brand & Progress */}
+          <div className="flex flex-col items-center justify-center gap-8 my-auto">
+            <span className="font-brand text-5xl sm:text-7xl md:text-8xl tracking-[0.2em] uppercase text-[#DFD8CF] select-none">
+              ÌTỤRÀ
+            </span>
+
+            <div className="w-56 sm:w-72 md:w-80 flex flex-col gap-3">
+              <div className="w-full h-[1px] bg-[#DFD8CF]/20 relative overflow-hidden">
+                <div
+                  className="absolute top-0 left-0 h-full bg-[#DFD8CF] transition-all duration-150 ease-out"
+                  style={{ width: `${loadProgress}%` }}
+                />
+              </div>
+              <div className="flex justify-between items-center">
+                <span className="font-luxury text-[10px] uppercase tracking-[0.3em] text-[#DFD8CF]/60">
+                  {loadProgress < 100 ? 'Preparing Residence' : 'Entering'}
+                </span>
+                <span className="font-serif text-xs md:text-sm tracking-[0.2em] text-[#DFD8CF]">
+                  {String(loadProgress).padStart(2, '0')}%
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Tagline */}
+          <div className="flex justify-center font-serif text-[10px] md:text-xs uppercase tracking-[0.35em] text-[#DFD8CF]/50 text-center">
+            Crafted with restraint
+          </div>
+        </div>
+      )}
+
       {/* Hero Section */}
       <section
         ref={container}
@@ -318,13 +540,11 @@ export default function App() {
         {/* Video Background */}
         <video
           ref={videoRef}
-          src="/lagos-skyline-scrub.mp4"
           poster="/lagos-skyline-poster.webp"
           className="absolute inset-0 w-full h-full object-cover z-10"
           muted       // Must be muted to interact programmatically on many browsers
           playsInline // Prevents iOS from forcing full screen
           preload="auto"
-          fetchPriority="high"
           onLoadedMetadata={() => setIsVideoLoaded(true)} // Triggers GSAP setup
         />
 
