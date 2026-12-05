@@ -7,6 +7,29 @@ import Lenis from '@studio-freight/lenis';
 // Register the ScrollTrigger plugin with GSAP
 gsap.registerPlugin(ScrollTrigger);
 
+const galleryItems = [
+  { title: 'LIVING', image: '/living.webp' },
+  { title: 'KITCHEN', image: '/kitchen.webp' },
+  { title: 'BEDROOM', image: '/bedroom.webp' },
+  { title: 'BALCONY VIEW', image: '/balcony.webp' },
+];
+
+const amenitiesData = [
+  { title: 'Clubhouse', image: '/clubhouse.webp' },
+  { title: 'Residencial swimming pool', image: '/pool.webp' },
+  { title: 'Outdoor Gym', image: '/gym.webp' },
+  { title: 'Tennis Court', image: '/marbella.webp' },
+  { title: 'Spa & Wellness', image: '/living.webp' },
+];
+
+const cardsData = [
+  { time: '10', title: 'Shopping Mall Miramar', image: '/mall.webp' },
+  { time: '20', title: 'Marbella', image: '/marbella.webp' },
+  { time: '5', title: 'Restaurant SOLLO (One Michelin Star)', image: '/restaurant.webp' },
+  { time: '30', title: 'Malaga Fortress "Alcazaba"', image: '/fortress.webp' },
+  { time: '35', title: 'Picasso Museum', image: '/marbella.webp' }, // filler extra card
+];
+
 export default function App() {
   const container = useRef(null);
   const videoRef = useRef(null);
@@ -17,6 +40,36 @@ export default function App() {
   // State to track when the video knows its own duration
   const [isVideoLoaded, setIsVideoLoaded] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  // Ensure cached video metadata is detected and all below-the-fold images are pre-decoded
+  useEffect(() => {
+    if (videoRef.current && videoRef.current.readyState >= 1) {
+      setIsVideoLoaded(true);
+    }
+
+    const imageUrls = Array.from(
+      new Set([
+        '/lagos-streets.webp',
+        ...galleryItems.map((item) => item.image),
+        ...amenitiesData.map((item) => item.image),
+        ...cardsData.map((card) => card.image),
+      ])
+    );
+
+    const preloadedImages = imageUrls.map((src) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = src;
+      if (typeof img.decode === 'function') {
+        img.decode().catch(() => {});
+      }
+      return img;
+    });
+
+    return () => {
+      preloadedImages.length = 0;
+    };
+  }, []);
 
   // Smooth Scrolling Setup (Lenis + GSAP sync)
   useEffect(() => {
@@ -73,21 +126,6 @@ export default function App() {
 
   const [galleryIdx, setGalleryIdx] = useState(0);
   const galleryRef = useRef(null);
-
-  const galleryItems = [
-    { title: 'LIVING', image: '/living.jpg' },
-    { title: 'KITCHEN', image: '/kitchen.jpg' },
-    { title: 'BEDROOM', image: '/bedroom.jpg' },
-    { title: 'BALCONY VIEW', image: '/balcony.jpg' },
-  ];
-
-  const amenitiesData = [
-    { title: 'Clubhouse', image: '/clubhouse.jpg' },
-    { title: 'Residencial swimming pool', image: '/pool.jpg' },
-    { title: 'Outdoor Gym', image: '/gym.jpg' },
-    { title: 'Tennis Court', image: '/marbella.jpg' },
-    { title: 'Spa & Wellness', image: '/living.jpg' },
-  ];
 
   const amenitiesCarouselRef = useRef(null);
 
@@ -259,14 +297,6 @@ export default function App() {
     { num: '04', title: 'Handover', desc: 'We present you with the keys to your new sanctuary, fully finished and ready for you to step into luxury. Your dream home, realized.' },
   ];
 
-  const cardsData = [
-    { time: '10', title: 'Shopping Mall Miramar', image: '/mall.jpg' },
-    { time: '20', title: 'Marbella', image: '/marbella.jpg' },
-    { time: '5', title: 'Restaurant SOLLO (One Michelin Star)', image: '/restaurant.jpg' },
-    { time: '30', title: 'Malaga Fortress "Alcazaba"', image: '/fortress.jpg' },
-    { time: '35', title: 'Picasso Museum', image: '/marbella.jpg' }, // filler extra card
-  ];
-
   return (
     <main className="font-sans bg-[#DFD8CF] text-zinc-900 overflow-x-hidden">
 
@@ -275,14 +305,26 @@ export default function App() {
         ref={container}
         className="relative h-screen w-full flex overflow-hidden bg-black"
       >
+        {/* Instant Hero Poster Fallback */}
+        <img
+          src="/lagos-skyline-poster.webp"
+          alt=""
+          aria-hidden="true"
+          fetchPriority="high"
+          decoding="sync"
+          className="absolute inset-0 w-full h-full object-cover z-0 pointer-events-none"
+        />
+
         {/* Video Background */}
         <video
           ref={videoRef}
           src="/lagos-skyline-scrub.mp4"
+          poster="/lagos-skyline-poster.webp"
           className="absolute inset-0 w-full h-full object-cover z-10"
           muted       // Must be muted to interact programmatically on many browsers
           playsInline // Prevents iOS from forcing full screen
           preload="auto"
+          fetchPriority="high"
           onLoadedMetadata={() => setIsVideoLoaded(true)} // Triggers GSAP setup
         />
 
@@ -372,7 +414,7 @@ export default function App() {
       >
         {/* Hidden Background Image with Parallax */}
         <div 
-          className="parallax-bg absolute -top-[20%] -left-[5%] w-[110%] h-[140%] bg-[url('/lagos-streets.jpg')] bg-cover bg-center bg-no-repeat z-0"
+          className="parallax-bg absolute -top-[20%] -left-[5%] w-[110%] h-[140%] bg-[url('/lagos-streets.webp')] bg-cover bg-center bg-no-repeat z-0"
         />
         
         {/* Dynamic Spotlight Overlay */}
@@ -429,6 +471,8 @@ export default function App() {
                <img 
                  src={card.image} 
                  alt={card.title}
+                 loading="eager"
+                 decoding="async"
                  className="absolute inset-0 w-full h-full object-cover opacity-100 md:opacity-0 group-hover:opacity-100 scale-100 md:scale-[1.15] group-hover:scale-100 transition-all duration-700 ease-out z-0"
                />
                {/* Dark gradient on hover to keep text readable over the image */}
@@ -494,7 +538,14 @@ export default function App() {
               zIndex: i === 0 ? 10 : 0,
             }}
           >
-            <img src={item.image} alt={item.title} className="w-full h-full object-cover" />
+            <img
+              src={item.image}
+              alt={item.title}
+              loading="eager"
+              decoding="async"
+              fetchPriority={i === 0 ? 'high' : 'auto'}
+              className="w-full h-full object-cover"
+            />
             {/* Dark gradient to make text readable */}
             <div className="absolute inset-0 bg-gradient-to-r from-black/90 via-black/30 to-transparent pointer-events-none" />
           </div>
@@ -564,7 +615,13 @@ export default function App() {
               >
                 {/* Image */}
                 <div className="w-full aspect-[4/3] p-8 pb-0">
-                  <img src={item.image} alt={item.title} className="w-full h-full object-cover" />
+                  <img
+                    src={item.image}
+                    alt={item.title}
+                    loading="eager"
+                    decoding="async"
+                    className="w-full h-full object-cover"
+                  />
                 </div>
                 {/* Text & Button */}
                 <div className="flex justify-between items-center p-8 pt-6">
